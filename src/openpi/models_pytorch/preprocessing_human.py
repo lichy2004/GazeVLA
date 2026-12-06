@@ -40,7 +40,8 @@ def preprocess_observation_pytorch(
     
     original_gaze = observation.gaze if hasattr(observation, 'gaze') and observation.gaze is not None else None
     processed_gaze = original_gaze.clone().float() if original_gaze is not None else None
-    gaze_valid_mask = torch.ones(batch_shape, dtype=torch.bool, device=observation.state.device) if original_gaze is not None else None
+    gaze_valid_mask = torch.isfinite(processed_gaze).all(dim=-1, keepdim=True) if processed_gaze is not None else None
+    gaze_mask = observation.gaze_mask
 
     out_images = {}
     for key in image_keys:
@@ -83,6 +84,10 @@ def preprocess_observation_pytorch(
                     if processed_gaze is not None:
                         processed_gaze[:, 0] = processed_gaze[:, 0] - start_h
                         processed_gaze[:, 1] = processed_gaze[:, 1] - start_w
+                        # A later rotation cannot bring back content removed by the crop.
+                        crop_size = processed_gaze.new_tensor((crop_height, crop_width))
+                        in_crop = (processed_gaze >= 0) & (processed_gaze < crop_size)
+                        gaze_valid_mask = gaze_valid_mask & in_crop.all(dim=-1, keepdim=True)
 
                 # Resize back to original size
                 image = torch.nn.functional.interpolate(
@@ -170,10 +175,13 @@ def preprocess_observation_pytorch(
 
     if processed_gaze is not None:
         height, width = image_resolution
-        processed_gaze = processed_gaze.float()
         processed_gaze[:, 0] = processed_gaze[:, 0] / height
         processed_gaze[:, 1] = processed_gaze[:, 1] / width
-        processed_gaze = torch.clamp(processed_gaze, 0.0, 1.0)
+        in_image = (processed_gaze >= 0) & (processed_gaze < 1)
+        gaze_valid_mask = gaze_valid_mask & in_image.all(dim=-1, keepdim=True)
+        gaze_mask = gaze_valid_mask if gaze_mask is None else gaze_mask.masked_fill(~gaze_valid_mask, 0)
+        # Keep invalid coordinates finite for tokenization and masked loss calculations.
+        processed_gaze = torch.nan_to_num(processed_gaze).clamp(0, 1)
 
     # obtain mask
     out_masks = {}
@@ -200,5 +208,5 @@ def preprocess_observation_pytorch(
         token_loss_mask=observation.token_loss_mask,
         action_mask=observation.action_mask,
         gaze=processed_gaze,
-        gaze_mask=observation.gaze_mask,
+        gaze_mask=gaze_mask,
     )
