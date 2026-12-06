@@ -211,7 +211,7 @@ class VLIA_pytorch(nn.Module):
         return time.to(dtype=torch.float32, device=device)
 
     def embed_prefix(
-        self, images, img_masks, lang_tokens, lang_masks, gaze=None
+        self, images, img_masks, lang_tokens, lang_masks, gaze=None, gaze_mask=None
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Embed images with SigLIP and language tokens with embedding layer to prepare
         for PaliGemma transformer processing.
@@ -261,7 +261,10 @@ class VLIA_pytorch(nn.Module):
             gaze_init_emb = self.gaze_init_token.unsqueeze(0).expand(bsize, -1, -1) # [bs, 1, 2048]
             gaze_emb = self._apply_checkpoint(gaze_embed_func, gaze)                # [bs, 2, 2048]
             gaze_emb = torch.cat([gaze_init_emb, gaze_emb], dim=1)                  # [bs, 3, 2048]
-            gaze_masks = torch.ones((bsize, 3), dtype=torch.bool, device=gaze_emb.device)
+            gaze_masks = torch.ones(gaze_emb.shape[:2], dtype=torch.bool, device=gaze_emb.device)
+            if gaze_mask is not None:
+                # Keep the start token visible and hide only invalid coordinate tokens.
+                gaze_masks[:, 1:] = gaze_mask.bool()
             bsize, num_gaze_embs = gaze_emb.shape[:2]
             embs.append(gaze_emb)
             pad_masks.append(gaze_masks)
@@ -382,7 +385,7 @@ class VLIA_pytorch(nn.Module):
 
         # prefix and suffix embedding
         prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(
-            images, img_masks, lang_tokens, lang_masks, gaze)
+            images, img_masks, lang_tokens, lang_masks, gaze, gaze_mask=gaze_mask)
         # prefix_embs: [bs, 307, 2048] = [image(256), text(48), gaze_init(1), gaze(2)]
         # prefix_pad_masks: [bs, 307]
         # prefix_att_masks: [bs, 307]
